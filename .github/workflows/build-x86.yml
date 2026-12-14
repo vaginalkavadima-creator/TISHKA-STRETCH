@@ -1,4 +1,4 @@
-name: Build TISHKA STRETCH x86
+name: Build TISHKA STRETCH 1.5 x86
 
 on:
   push:
