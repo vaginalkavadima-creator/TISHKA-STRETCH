@@ -1,0 +1,45 @@
+name: Build TISHKA STRETCH x86
+
+on:
+  push:
+    branches:
+      - fix/exclusive-fullscreen-alt-tab
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-x86:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install LLVM toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm python3 file
+      - name: Build PE32 DLL and ASI
+        run: |
+          command -v clang-cl
+          command -v lld-link
+          command -v llvm-ar
+          command -v llvm-objdump
+          bash ./build_x86.sh
+      - name: Verify binaries and source
+        run: |
+          python3 tools/verify_logic.py
+          python3 tools/verify_source.py
+          python3 tools/verify_build.py build/TISHKA_STRETCH.dll build/TISHKA_STRETCH.asi "$(command -v llvm-objdump)"
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: TISHKA-STRETCH-x86
+          path: |
+            build/TISHKA_STRETCH.dll
+            build/TISHKA_STRETCH.asi
+            build/pe-inspection.txt
+            build/SHA256SUMS.txt
+            build/BUILD_VERIFICATION.txt
+          if-no-files-found: error
+          retention-days: 30

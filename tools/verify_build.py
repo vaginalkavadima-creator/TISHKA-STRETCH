@@ -23,7 +23,7 @@ def inspect(p: pathlib.Path, objdump: str):
         if forbidden.lower() in text.lower(): raise SystemExit(f'{p}: unexpected legacy-window import {forbidden}')
     for required in ('GetAsyncKeyState','CallWindowProcA','CreateWindowExA','CryptCreateHash','VirtualProtect','ClipCursor','SetCursorPos','GetProcAddress'):
         if required not in text: raise SystemExit(f'{p}: missing {required}')
-    for dynamic_api in ('GetCursorPos','ScreenToClient','GetClipCursor','GetForegroundWindow','ShowWindow','SetCapture','ReleaseCapture','ShowCursor'):
+    for dynamic_api in ('GetCursorPos','ScreenToClient','GetClipCursor','GetForegroundWindow','SetCapture','ReleaseCapture','ShowCursor'):
         if dynamic_api.encode('ascii') not in b: raise SystemExit(f'{p}: missing dynamic API name {dynamic_api}')
     return [f'{p.name}: {len(b)} bytes',f'Machine: I386 (0x{machine:04X})',f'Optional header: PE32 (0x{magic:04X})',f'Sections: {nsec}',f'Entry RVA: 0x{entry:08X}',f'ImageBase: 0x{imagebase:08X}','Separate visible settings window: absent','Mouse tracking: GetCursorPos + ScreenToClient polling','Cursor recenter/clipping hooks: resolved and installed dynamically','D3D9/MinHook are resolved dynamically at runtime']
 

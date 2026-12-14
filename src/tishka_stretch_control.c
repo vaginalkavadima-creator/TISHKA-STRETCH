@@ -92,11 +92,9 @@ typedef short SHORT;
 #define SC_MINIMIZE 0xF020U
 #define VK_LBUTTON 0x01
 #define VK_F1 0x70
-#define VK_F9 0x78
 #define VK_ESCAPE 0x1B
 #define IDC_ARROW ((LPCSTR)32512)
 #define SW_SHOW 5
-#define SW_MINIMIZE 6
 #define D3D_SDK_VERSION 32U
 #define D3DDEVTYPE_HAL 1U
 #define D3DCREATE_SOFTWARE_VERTEXPROCESSING 0x20UL
@@ -168,6 +166,12 @@ typedef struct {
     UINT PresentationInterval;
 } D3DPRESENT_PARAMETERS;
 typedef struct {
+    UINT Width;
+    UINT Height;
+    UINT RefreshRate;
+    DWORD Format;
+} D3DDISPLAYMODE;
+typedef struct {
     UINT AdapterOrdinal;
     DWORD DeviceType;
     HWND hFocusWindow;
@@ -205,7 +209,6 @@ typedef BOOL (WINAPI *GetCursorPosFn)(POINT *);
 typedef BOOL (WINAPI *ScreenToClientFn)(HWND, POINT *);
 typedef BOOL (WINAPI *GetClipCursorFn)(RECT *);
 typedef HWND (WINAPI *GetForegroundWindowFn)(void);
-typedef BOOL (WINAPI *ShowWindowFn)(HWND, int);
 typedef HWND (WINAPI *SetCaptureFn)(HWND);
 typedef BOOL (WINAPI *ReleaseCaptureFn)(void);
 
@@ -249,7 +252,6 @@ __declspec(dllimport) BOOL WINAPI GetClipCursor(RECT *);
 __declspec(dllimport) BOOL WINAPI ClipCursor(const RECT *);
 __declspec(dllimport) BOOL WINAPI SetCursorPos(int, int);
 __declspec(dllimport) HWND WINAPI GetForegroundWindow(void);
-__declspec(dllimport) BOOL WINAPI ShowWindow(HWND, int);
 __declspec(dllimport) HWND WINAPI SetCapture(HWND);
 __declspec(dllimport) BOOL WINAPI ReleaseCapture(void);
 
@@ -286,6 +288,11 @@ static void *g_dummy_device;
 static void *g_font;
 static void *g_state_block;
 static HWND g_game_window;
+static void *g_game_device;
+static UINT g_game_adapter;
+static volatile LONG g_exclusive_requested;
+static volatile LONG g_exclusive_active;
+static volatile LONG g_exclusive_reset_pending;
 static WNDPROC g_old_wndproc;
 static HMODULE g_min_hook_module;
 static HMODULE g_d3dx_module;
@@ -325,7 +332,6 @@ static GetForegroundWindowFn g_get_foreground_window;
 static GetCursorPosFn g_get_cursor_pos;
 static ScreenToClientFn g_screen_to_client;
 static GetClipCursorFn g_get_clip_cursor;
-static ShowWindowFn g_show_window;
 static SetCaptureFn g_set_capture;
 static ReleaseCaptureFn g_release_capture;
 static const DWORD kGameBase = 0x00400000UL;
@@ -462,6 +468,8 @@ static void poll_menu_mouse(void);
 static BOOL WINAPI set_cursor_pos_hook(int x, int y);
 static BOOL WINAPI clip_cursor_hook(const RECT *rect);
 static int WINAPI show_cursor_hook(BOOL show);
+static BOOL set_exclusive_present_parameters(void *d3d9, UINT adapter, HWND window, D3DPRESENT_PARAMETERS *pp);
+static HRESULT try_exclusive_reset(void *device);
 
 static BOOL hook_one(void *target, void *detour, void **original, BOOL *flag) {
     int s;
@@ -490,10 +498,64 @@ static BOOL install_device_hooks(void *device) {
     return ok;
 }
 
+static BOOL set_exclusive_present_parameters(void *d3d9, UINT adapter, HWND window, D3DPRESENT_PARAMETERS *pp) {
+    D3DDISPLAYMODE mode;
+    void **vt;
+    typedef HRESULT (STDMETHODCALLTYPE *GetAdapterDisplayModeFn)(void *, UINT, D3DDISPLAYMODE *);
+    GetAdapterDisplayModeFn get_mode;
+    if (!d3d9 || !window || !pp) return FALSE;
+    vt = *(void ***)d3d9;
+    /* IDirect3D9::GetAdapterDisplayMode is vtable slot 8. */
+    get_mode = (GetAdapterDisplayModeFn)vt[8];
+    if (!get_mode || get_mode(d3d9, adapter, &mode) < 0) return FALSE;
+    if (!mode.Width || !mode.Height || !mode.Format) return FALSE;
+    pp->BackBufferWidth = mode.Width;
+    pp->BackBufferHeight = mode.Height;
+    pp->BackBufferFormat = mode.Format;
+    if (!pp->BackBufferCount) pp->BackBufferCount = 1;
+    pp->hDeviceWindow = window;
+    pp->Windowed = FALSE;
+    /* Let D3D9 choose the adapter's default compatible refresh rate. */
+    pp->FullScreen_RefreshRateInHz = 0;
+    return TRUE;
+}
+
 static HRESULT STDMETHODCALLTYPE create_device_hook(void *self, UINT adapter, UINT type, HWND focus, DWORD behavior, D3DPRESENT_PARAMETERS *pp, void **outdev) {
     HRESULT hr;
+    HWND target = pp && pp->hDeviceWindow ? pp->hDeviceWindow : focus;
+    BOOL attempted = FALSE;
+    D3DPRESENT_PARAMETERS original_pp;
     InterlockedIncrement(&g_active_hooks);
-    hr = g_original_create_device(self, adapter, type, focus, behavior, pp, outdev);
+
+    /* Do not touch the hidden probe or arbitrary background D3D windows.
+       The first active game window is the only CreateDevice candidate. */
+    if (!g_exclusive_requested && pp && target && target != g_dummy_window &&
+        focus && target == focus &&
+        (!g_get_foreground_window || g_get_foreground_window() == target)) {
+        original_pp = *pp;
+        if (set_exclusive_present_parameters(self, adapter, target, pp)) {
+            attempted = TRUE;
+            g_exclusive_requested = 1;
+            hr = g_original_create_device(self, adapter, type, focus, behavior, pp, outdev);
+            if (hr >= 0 && outdev && *outdev) {
+                g_game_window = target;
+                g_game_adapter = adapter;
+                g_exclusive_active = 1;
+                g_exclusive_reset_pending = 0;
+                log_line("TISHKA STRETCH: exclusive fullscreen requested at adapter desktop mode");
+            } else {
+                *pp = original_pp;
+                if (outdev) *outdev = NULL;
+                hr = g_original_create_device(self, adapter, type, focus, behavior, pp, outdev);
+                g_exclusive_active = 0;
+                g_exclusive_reset_pending = 1;
+                log_line("TISHKA STRETCH: exclusive CreateDevice failed; original parameters retried");
+            }
+        }
+    }
+    if (!attempted) {
+        hr = g_original_create_device(self, adapter, type, focus, behavior, pp, outdev);
+    }
     if (hr >= 0 && outdev && *outdev && !g_stop) (void)install_device_hooks(*outdev);
     InterlockedDecrement(&g_active_hooks);
     return hr;
@@ -611,7 +673,7 @@ static void draw_menu(void *device) {
     d3d_text(L"21:9",ox+211,oy+319,72,21,ARGB(255,184,207,230),DT_CENTER|DT_VCENTER|DT_SINGLELINE);
     d3d_text(L"32:9",ox+292,oy+319,72,21,ARGB(255,184,207,230),DT_CENTER|DT_VCENTER|DT_SINGLELINE);
     d3d_text(L"RESET",ox+425,oy+319,86,21,ARGB(255,184,207,230),DT_CENTER|DT_VCENTER|DT_SINGLELINE);
-    d3d_text(L"F1 MENU  |  F9 MINIMIZE  |  ALT+TAB",ox+28,oy+385,350,18,ARGB(255,121,143,171),DT_LEFT|DT_VCENTER|DT_SINGLELINE);
+    d3d_text(L"F1 MENU  |  ESC CLOSE  |  ALT+TAB TO DESKTOP",ox+28,oy+385,350,18,ARGB(255,121,143,171),DT_LEFT|DT_VCENTER|DT_SINGLELINE);
     d3d_draw_rect(device,(float)(ox+390),(float)(oy+378),140,36,ARGB(255,79,39,51));
     d3d_text(L"UNLOAD",ox+390,oy+383,140,26,ARGB(255,255,192,199),DT_CENTER|DT_VCENTER|DT_SINGLELINE);
     if (stateblock) {
@@ -713,6 +775,7 @@ static void restore_after_deactivate(void) {
     if (!g_menu_deactivated) return;
     g_menu_deactivated=0;
     g_app_active=1;
+    g_exclusive_reset_pending=1;
     restore_cursor_base();
     if (g_clip_saved) (void)original_clip_cursor(&g_saved_clip);
     g_clip_saved=FALSE;
@@ -728,8 +791,7 @@ static BOOL on_game_click(int x, int y, RECT *client) {
     menu_layout(client,&ox,&oy);
     x-=ox; y-=oy;
     if (x>=482 && x<=510 && y>=9 && y<=37) {
-        menu_deactivate();
-        if (g_game_window && g_show_window) (void)g_show_window(g_game_window,SW_MINIMIZE);
+        menu_close(TRUE);
     } else if (x>=516 && x<=544 && y>=9 && y<=37) {
         menu_close(TRUE);
     } else if (x>=447 && x<=520 && y>=108 && y<=158) {
@@ -799,22 +861,15 @@ LRESULT WINAPI tishka_game_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     BOOL inside=FALSE;
     InterlockedIncrement(&g_active_wndproc);
 
-    /* Some game window procedures consume SC_MINIMIZE/Alt+Tab. When the
-       system Alt+Tab message reaches us, explicitly minimize the real game
-       HWND after releasing menu input. The shell can then activate the next app. */
-    if (msg==WM_SYSKEYDOWN && wp==0x09UL && (lp & 0x20000000L)) {
-        menu_deactivate();
-        log_line("TISHKA STRETCH 1.4: Alt+Tab received; native ShowWindow(SW_MINIMIZE) requested");
-        (void)ShowWindow(hwnd,SW_MINIMIZE);
-        result=0;
-        goto done;
-    }
+    /* Alt+Tab and system commands are never converted into synthetic
+       minimization. The original game WndProc receives them unchanged. */
     if (msg==WM_ACTIVATEAPP) {
         if (!wp) {
             g_app_active=0;
             menu_deactivate();
         } else {
             g_app_active=1;
+            g_exclusive_reset_pending=1;
             restore_after_deactivate();
         }
     } else if (msg==WM_KILLFOCUS) {
@@ -822,18 +877,13 @@ LRESULT WINAPI tishka_game_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         menu_deactivate();
     } else if (msg==WM_SETFOCUS) {
         g_app_active=1;
+        g_exclusive_reset_pending=1;
         restore_after_deactivate();
     } else if (msg==WM_CAPTURECHANGED) {
         g_capture_owned=FALSE;
         g_dragging=0;
-    } else if (msg==WM_SYSCOMMAND) {
-        if ((wp & 0xFFF0UL)==SC_MINIMIZE) {
-            menu_deactivate();
-            log_line("TISHKA STRETCH 1.4: SC_MINIMIZE received; executing native ShowWindow(SW_MINIMIZE)");
-            (void)ShowWindow(hwnd,SW_MINIMIZE);
-            result=0;
-            goto done;
-        }
+    } else if (msg==WM_SYSCOMMAND && (wp & 0xFFF0UL)==SC_MINIMIZE) {
+        menu_deactivate();
     }
 
     if (g_menu_visible && msg==WM_SETCURSOR && game_is_foreground()) {
@@ -848,8 +898,6 @@ LRESULT WINAPI tishka_game_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         int y=(int)(short)((lp>>16)&0xFFFF);
         if (GetClientRect(hwnd,&rc)) inside=point_in_menu(x,y,&rc);
         if (msg==WM_LBUTTONDOWN && inside && GetClientRect(hwnd,&rc)) {
-            /* Process button presses synchronously in WndProc so a short click
-               cannot be missed between two rendered frames. */
             (void)on_game_click(x,y,&rc);
             g_mouse_down=1;
             result=0;
@@ -883,8 +931,6 @@ LRESULT WINAPI tishka_game_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
     }
 
-    /* All other input, including WM_SYSKEYDOWN (Alt+Tab/Alt+Enter),
-       SC_MINIMIZE/SC_RESTORE and non-menu clicks, is forwarded unchanged. */
     if (g_old_wndproc) result=CallWindowProcA(g_old_wndproc,hwnd,msg,wp,lp);
     else result=0;
 done:
@@ -963,6 +1009,9 @@ static void capture_game_device(void *device) {
     typedef HRESULT (STDMETHODCALLTYPE *GetCreationParametersFn)(void *, D3DDEVICE_CREATION_PARAMETERS *);
     void **vt=*(void ***)device;
     if (((GetCreationParametersFn)vt[9])(device,&cp)>=0 && cp.hFocusWindow) {
+        g_game_device=device;
+        g_game_adapter=cp.AdapterOrdinal;
+        if (!g_exclusive_active) g_exclusive_reset_pending=1;
         if (g_game_window!=cp.hFocusWindow) {
             if (g_game_window && g_old_wndproc) SetWindowLongA(g_game_window,GWL_WNDPROC,(LONG)(LONG_PTR)g_old_wndproc);
             g_game_window=cp.hFocusWindow;
@@ -974,18 +1023,55 @@ static void capture_game_device(void *device) {
     if (!g_device_captured) { g_device_captured=TRUE; log_line("TISHKA STRETCH: actual game D3D9 device captured"); }
 }
 
+static HRESULT try_exclusive_reset(void *device) {
+    D3DPRESENT_PARAMETERS pp;
+    void *swap_chain=NULL;
+    void **device_vt;
+    void **chain_vt;
+    HRESULT hr;
+    typedef HRESULT (STDMETHODCALLTYPE *GetSwapChainFn)(void *, UINT, void **);
+    typedef HRESULT (STDMETHODCALLTYPE *GetPresentParametersFn)(void *, D3DPRESENT_PARAMETERS *);
+
+    if (!device || device!=g_game_device || !g_original_reset || !g_d3d9 || !g_game_window) return -1;
+    if (!g_app_active || !game_is_foreground()) return -1;
+    device_vt=*(void ***)device;
+    hr=((GetSwapChainFn)device_vt[14])(device,0,&swap_chain);
+    if (hr<0 || !swap_chain) return hr;
+    chain_vt=*(void ***)swap_chain;
+    hr=((GetPresentParametersFn)chain_vt[9])(swap_chain,&pp);
+    vcall_release(swap_chain);
+    if (hr<0) return hr;
+
+    if (!pp.Windowed) {
+        g_exclusive_active=1;
+        g_exclusive_reset_pending=0;
+        return 0;
+    }
+    if (!set_exclusive_present_parameters(g_d3d9,g_game_adapter,g_game_window,&pp)) {
+        g_exclusive_reset_pending=0;
+        log_line("TISHKA STRETCH: adapter mode query failed; exclusive Reset skipped");
+        return -1;
+    }
+    if (g_font) (void)((HRESULT (STDMETHODCALLTYPE *)(void *))(*(void ***)g_font)[16])(g_font);
+    hr=g_original_reset(device,&pp);
+    if (hr>=0) {
+        if (g_font) (void)((HRESULT (STDMETHODCALLTYPE *)(void *))(*(void ***)g_font)[17])(g_font);
+        g_exclusive_active=1;
+        log_line("TISHKA STRETCH: existing game device switched to exclusive fullscreen");
+    } else {
+        /* Do not spin on a failed Reset: the game owns normal D3D9 device-loss recovery. */
+        log_line("TISHKA STRETCH: exclusive Reset failed; waiting for game's device recovery");
+    }
+    g_exclusive_reset_pending=0;
+    return hr;
+}
+
 static HRESULT STDMETHODCALLTYPE end_scene_hook(void *device) {
     HRESULT hr;
     InterlockedIncrement(&g_active_hooks);
     if (!g_stop) {
         capture_game_device(device);
         {
-            if ((GetAsyncKeyState(VK_F9)&1) && g_game_window &&
-                (!g_get_foreground_window || g_get_foreground_window()==g_game_window)) {
-                menu_deactivate();
-                log_line("TISHKA STRETCH 1.4: F9 minimize hotkey requested");
-                (void)ShowWindow(g_game_window,SW_MINIMIZE);
-            }
             BOOL f1=(GetAsyncKeyState(VK_F1)&(SHORT)0x8000)!=0;
             if (g_get_foreground_window && g_game_window && g_get_foreground_window()!=g_game_window) {
                 if (g_menu_visible) menu_deactivate();
@@ -1015,9 +1101,17 @@ static HRESULT STDMETHODCALLTYPE reset_hook(void *device, D3DPRESENT_PARAMETERS 
     InterlockedIncrement(&g_active_hooks);
     if (g_font) ((HRESULT (STDMETHODCALLTYPE *)(void *))(*(void ***)g_font)[16])(g_font);
     if (g_state_block) { vcall_release(g_state_block); g_state_block=NULL; }
+    if (device==g_game_device && g_app_active && pp) {
+        if (set_exclusive_present_parameters(g_d3d9,g_game_adapter,g_game_window,pp))
+            log_line("TISHKA STRETCH: keeping game Reset in exclusive fullscreen mode");
+    }
     hr=g_original_reset?g_original_reset(device,pp):-1;
     if (hr>=0) {
         if (g_font) ((HRESULT (STDMETHODCALLTYPE *)(void *))(*(void ***)g_font)[17])(g_font);
+        if (device==g_game_device) {
+            g_exclusive_active = pp ? !pp->Windowed : g_exclusive_active;
+            if (g_exclusive_active) g_exclusive_reset_pending=0;
+        }
     }
     InterlockedDecrement(&g_active_hooks);
     return hr;
@@ -1036,13 +1130,12 @@ static HRESULT STDMETHODCALLTYPE present_hook(void *device, const RECT *src, con
     InterlockedIncrement(&g_active_hooks);
     if (!g_stop) {
         capture_game_device(device);
-        {
-            if ((GetAsyncKeyState(VK_F9)&1) && g_game_window &&
-                (!g_get_foreground_window || g_get_foreground_window()==g_game_window)) {
-                menu_deactivate();
-                log_line("TISHKA STRETCH 1.4: F9 minimize hotkey requested");
-                (void)ShowWindow(g_game_window,SW_MINIMIZE);
-            }
+        if (g_exclusive_reset_pending && g_app_active && game_is_foreground())
+            (void)try_exclusive_reset(device);
+
+        /* EndScene owns menu rendering when available. Present stays hooked
+           for one-time exclusive promotion and focus-return recovery. */
+        if (!g_end_scene_hooked) {
             BOOL f1=(GetAsyncKeyState(VK_F1)&(SHORT)0x8000)!=0;
             if (g_get_foreground_window && g_game_window && g_get_foreground_window()!=g_game_window) {
                 if (g_menu_visible) menu_deactivate();
@@ -1057,17 +1150,20 @@ static HRESULT STDMETHODCALLTYPE present_hook(void *device, const RECT *src, con
                 else { g_menu_visible=1; show_menu_cursor(); }
             }
             g_last_f1=f1;
-        }
-        if (g_menu_visible && (GetAsyncKeyState(VK_ESCAPE)&1)) menu_close(TRUE);
-        if (g_menu_visible) poll_menu_mouse();
-        if (g_stretch_enabled) { g_ratio_write_ok=write_aspect(g_ratio); if (!g_ratio_write_ok) log_line("TISHKA STRETCH: aspect global write failed"); }
-        if (g_menu_visible && g_font) {
-            void **vt=*(void ***)device;
-            typedef HRESULT (STDMETHODCALLTYPE *SceneFn)(void *);
-            HRESULT begin=((SceneFn)vt[41])(device);
-            if (begin>=0) {
-                draw_menu(device);
-                ((SceneFn)vt[42])(device);
+            if (g_menu_visible && (GetAsyncKeyState(VK_ESCAPE)&1)) menu_close(TRUE);
+            if (g_menu_visible) poll_menu_mouse();
+            if (g_stretch_enabled) {
+                g_ratio_write_ok=write_aspect(g_ratio);
+                if (!g_ratio_write_ok) log_line("TISHKA STRETCH: aspect global write failed");
+            }
+            if (g_menu_visible && g_font) {
+                void **vt=*(void ***)device;
+                typedef HRESULT (STDMETHODCALLTYPE *SceneFn)(void *);
+                HRESULT begin=((SceneFn)vt[41])(device);
+                if (begin>=0) {
+                    draw_menu(device);
+                    ((SceneFn)vt[42])(device);
+                }
             }
         }
     }
@@ -1179,7 +1275,6 @@ static DWORD WINAPI worker(LPVOID unused) {
             g_get_cursor_pos=(GetCursorPosFn)GetProcAddress(user32,"GetCursorPos");
             g_screen_to_client=(ScreenToClientFn)GetProcAddress(user32,"ScreenToClient");
             g_get_clip_cursor=(GetClipCursorFn)GetProcAddress(user32,"GetClipCursor");
-            g_show_window=(ShowWindowFn)GetProcAddress(user32,"ShowWindow");
             g_set_capture=(SetCaptureFn)GetProcAddress(user32,"SetCapture");
             g_release_capture=(ReleaseCaptureFn)GetProcAddress(user32,"ReleaseCapture");
         }
@@ -1239,6 +1334,13 @@ static DWORD WINAPI worker(LPVOID unused) {
         log_line("TISHKA STRETCH: EndScene hook installed");
     }
     if (hook_one(g_reset_target,(void *)reset_hook,(void **)&g_original_reset,&g_reset_hooked)) log_line("TISHKA STRETCH: device Reset hook installed"); else log_line("TISHKA STRETCH: Reset hook unavailable; overlay will attempt to recover on next frame");
+    if (!g_present_hooked) {
+        g_present_target=dev_vt[17];
+        if (hook_one(g_present_target,(void *)present_hook,(void **)&g_original_present,&g_present_hooked))
+            log_line("TISHKA STRETCH: Present hook installed for fullscreen recovery");
+        else
+            log_line("TISHKA STRETCH: Present hook unavailable; fullscreen recovery relies on game Reset");
+    }
     if (is_image_address(0x006FF420UL, 8, 1)) {
         g_calculate_aspect_target=(void *)0x006FF420UL;
         if (hook_one(g_calculate_aspect_target,(void *)calculate_aspect_hook,(void **)&g_original_calculate_aspect,&g_calculate_aspect_hooked)) log_line("TISHKA STRETCH: CDraw::CalculateAspectRatio hook installed"); else log_line("TISHKA STRETCH: CDraw hook unavailable; global aspect write fallback active");
