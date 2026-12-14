@@ -1,0 +1,11 @@
+PASS slider x=52 -> 1.00:1
+PASS slider x=508 -> 4.00:1
+PASS slider x=280 -> 2.50:1
+PASS slider x=-100 -> 1.00:1
+PASS slider x=999 -> 4.00:1
+PASS preset 4:3 -> 1.333333:1
+PASS preset 16:9 -> 1.777778:1
+PASS preset 21:9 -> 2.333333:1
+PASS preset 32:9 -> 3.555556:1
+PASS range is wider than previous 2.50:1 cap
+All slider/preset logic checks passed.

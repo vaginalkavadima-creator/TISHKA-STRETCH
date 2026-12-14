@@ -1,0 +1,26 @@
+PASS: real GTA aspect global 0xC3EFA4
+PASS: real CDraw::CalculateAspectRatio address 0x6FF420
+PASS: aspect ratio max 4.00
+PASS: 4:3 preset
+PASS: 16:9 preset
+PASS: 21:9 preset
+PASS: 32:9 preset
+PASS: F1 in-game menu key
+PASS: slider drag uses capture
+PASS: capture released after drag
+PASS: menu drawn on actual game D3D device
+PASS: state block applied after menu drawing
+PASS: Alt+Tab WM_SYSKEYDOWN forwarded
+PASS: app deactivation releases menu
+PASS: minimize SC_MINIMIZE passed through
+PASS: explicit minimize button
+PASS: F12 unload request
+PASS: set_cursor_pos_hook only suppresses game cursor calls while menu active
+PASS: set_cursor_pos_hook passes calls through when menu inactive
+PASS: clip_cursor_hook only suppresses game cursor calls while menu active
+PASS: clip_cursor_hook passes calls through when menu inactive
+PASS: show_cursor_hook only suppresses game cursor calls while menu active
+PASS: show_cursor_hook passes calls through when menu inactive
+PASS: TISHKA_STRETCH.dll PE32/I386 (26624 bytes)
+PASS: TISHKA_STRETCH.asi PE32/I386 (26624 bytes)
+PASS: ASI/DLL byte-identical

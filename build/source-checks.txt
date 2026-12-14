@@ -1,0 +1,17 @@
+PASS: aspect ratio maximum raised to 4.0
+PASS: 32:9 preset exists
+PASS: mouse position polled from screen coordinates
+PASS: left mouse button is polled while menu is open
+PASS: SetCursorPos is intercepted while menu is open
+PASS: ClipCursor is intercepted while menu is open
+PASS: ShowCursor is intercepted while menu is open
+PASS: activation loss releases cursor while keeping desktop usable
+PASS: minimize system command is not swallowed
+PASS: explicit minimize button exists
+PASS: mouse capture is only started for slider drag
+PASS: short clicks are processed inside WndProc
+PASS: minimize/Alt+Tab system messages are forwarded
+PASS: menu does not capture whole window on open
+PASS: cursor counter baseline is restored after normal close
+PASS: correct SetPixelShader vtable slot 107
+All 16 source checks passed.

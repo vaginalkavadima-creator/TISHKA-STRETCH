@@ -1,0 +1,30 @@
+TISHKA STRETCH — static verification
+============================================
+TISHKA_STRETCH.dll: 27136 bytes
+Machine: I386 (0x014C)
+Optional header: PE32 (0x010B)
+Sections: 4
+Entry RVA: 0x00001BD0
+ImageBase: 0x10000000
+Separate visible settings window: absent
+Mouse tracking: GetCursorPos + ScreenToClient polling
+Cursor recenter/clipping hooks: resolved and installed dynamically
+D3D9/MinHook are resolved dynamically at runtime
+
+TISHKA_STRETCH.asi: 27136 bytes
+Machine: I386 (0x014C)
+Optional header: PE32 (0x010B)
+Sections: 4
+Entry RVA: 0x00001BD0
+ImageBase: 0x10000000
+Separate visible settings window: absent
+Mouse tracking: GetCursorPos + ScreenToClient polling
+Cursor recenter/clipping hooks: resolved and installed dynamically
+D3D9/MinHook are resolved dynamically at runtime
+
+ASI and DLL byte identity: PASS
+Ratio range: 1.00–4.00; 4:3 / 16:9 / 21:9 / 32:9 presets
+Mouse: polled per frame via GetCursorPos + ScreenToClient
+Menu cursor: temporary SetCursorPos / ClipCursor / ShowCursor hooks
+Alt+Tab and WM_SYSCOMMAND are passed through; menu closes on app deactivation
+In-game runtime test: NOT PERFORMED (requires Amazing Online on Windows)

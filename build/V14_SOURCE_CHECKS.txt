@@ -1,0 +1,9 @@
+PASS: Alt+Tab explicitly calls ShowWindow(SW_MINIMIZE)
+PASS: SC_MINIMIZE explicitly calls ShowWindow(SW_MINIMIZE)
+PASS: F9 emergency minimize hotkey exists
+PASS: F1 in-game menu remains
+PASS: aspect ratio writes game global
+PASS: CalculateAspectRatio hook remains
+PASS: ratio maximum remains 4.00
+PASS: 4:3 / 16:9 / 21:9 / 32:9 presets remain
+All 8 v1.4 source checks passed.
