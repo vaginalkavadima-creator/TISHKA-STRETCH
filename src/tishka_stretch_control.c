@@ -1,4 +1,4 @@
-/* TISHKA STRETCH 1.4 — in-game aspect-ratio control for the user's Amazing Online x86 build.
+/* TISHKA STRETCH 1.5 — in-game aspect-ratio control for the user's Amazing Online x86 build.
  * No visible/helper top-level settings window is created. The menu is rendered
  * from IDirect3DDevice9::EndScene and mouse messages are consumed by a temporary
  * subclass of the game's own window. F1 toggles the menu.
@@ -1226,7 +1226,7 @@ static DWORD WINAPI worker(LPVOID unused) {
     D3DPRESENT_PARAMETERS pp;
     HRESULT hr;
     (void)unused;
-    log_line("TISHKA STRETCH 1.4: injected; checking Amazing Online image");
+    log_line("TISHKA STRETCH 1.5: injected; checking Amazing Online image");
     if (!validate_host()) {
         log_line("TISHKA STRETCH: host validation failed");
         /* Do not install hooks or show an unrelated window on an unverified host. */
