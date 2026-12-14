@@ -412,7 +412,8 @@ static void log_line(const char *text) {
     if (start<0) return;
     for (j=0;suffix[j];j++) path[start+j]=suffix[j];
     path[start+j]=0;
-    while (text[len]) len++;
+    /* Volatile byte reads keep clang-cl from synthesizing a CRT strlen call. */
+    while (*(volatile const char *)(text + len)) len++;
     f=CreateFileA(path,FILE_APPEND_DATA,FILE_SHARE_READ|FILE_SHARE_WRITE,NULL,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,NULL);
     if (f==INVALID_HANDLE_VALUE) return;
     WriteFile(f,text,(DWORD)len,&wrote,NULL);
