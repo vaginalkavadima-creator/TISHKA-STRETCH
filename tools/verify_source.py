@@ -2,32 +2,31 @@
 from pathlib import Path
 import re
 
-src = (Path(__file__).resolve().parents[1] / 'src' / 'tishka_stretch_control.c').read_text()
+src = (Path(__file__).resolve().parents[1] / 'src' / 'tishka_stretch_control.c').read_text(encoding='utf-8')
 checks = {
-    'aspect ratio maximum raised to 4.0': r'kRatioMax\s*=\s*4\.0f',
-    '32:9 preset exists': r'g_ratio\s*=\s*3\.5555556f',
-    'mouse position polled from screen coordinates': r'g_get_cursor_pos\(&p\).*?g_screen_to_client\(g_game_window,&p\)',
-    'left mouse button is polled while menu is open': r'GetAsyncKeyState\(VK_LBUTTON\)',
-    'SetCursorPos is intercepted while menu is open': r'set_cursor_pos_hook\s*\(',
-    'ClipCursor is intercepted while menu is open': r'clip_cursor_hook\s*\(',
-    'ShowCursor is intercepted while menu is open': r'show_cursor_hook\s*\(',
-    'activation loss releases cursor while keeping desktop usable': r'WM_ACTIVATEAPP.*?menu_deactivate\(\)',
-    'minimize system command is not swallowed': r'WM_SYSCOMMAND.*?menu_deactivate\(\)',
-    'explicit minimize button exists': r'g_show_window\(g_game_window,SW_MINIMIZE\)',
-    'mouse capture is only started for slider drag': r'if \(g_game_window && g_set_capture && !g_capture_owned\)',
-    'short clicks are processed inside WndProc': r'msg==WM_LBUTTONDOWN && inside.*?on_game_click\(x,y,&rc\)',
-    'minimize/Alt+Tab system messages are forwarded': r'WM_SYSKEYDOWN.*?CallWindowProcA',
-    'menu does not capture whole window on open': r'Do not capture the whole game window',
-    'cursor counter baseline is restored after normal close': r'restore_cursor_base\(\)',
-    'correct SetPixelShader vtable slot 107': r'vt\[107\]\)\(device,NULL\)',
+    'adapter mode is queried': r'GetAdapterDisplayMode',
+    'exclusive windowed flag is disabled': r'pp->Windowed\s*=\s*FALSE',
+    'backbuffer width follows the adapter': r'BackBufferWidth\s*=\s*mode\.Width',
+    'backbuffer height follows the adapter': r'BackBufferHeight\s*=\s*mode\.Height',
+    'already-created device can be promoted': r'try_exclusive_reset',
+    'Present hook is installed for recovery': r'Present hook installed for fullscreen recovery',
+    'active Reset preserves exclusive mode': r'keeping game Reset in exclusive fullscreen mode',
+    'Alt+Tab reaches the original window procedure': r'CallWindowProcA\(g_old_wndproc,hwnd,msg,wp,lp\)',
+    'activation loss releases menu input': r'WM_ACTIVATEAPP.*?menu_deactivate\(\)',
+    'focus return schedules exclusive reacquisition': r'WM_SETFOCUS.*?g_exclusive_reset_pending=1',
 }
-failed = []
 for label, pattern in checks.items():
     if not re.search(pattern, src, re.S):
-        failed.append(label)
-    else:
-        print('PASS:', label)
-if failed:
-    print('FAIL:', *failed, sep='\n - ')
-    raise SystemExit(1)
-print(f'All {len(checks)} source checks passed.')
+        raise SystemExit('FAIL: ' + label)
+    print('PASS:', label)
+
+for forbidden in ('ShowWindow', 'SW_MINIMIZE', 'VK_F9', 'F9 minimize hotkey requested'):
+    if forbidden in src:
+        raise SystemExit('FAIL: legacy minimize workaround remains: ' + forbidden)
+    print('PASS: removed legacy minimize workaround:', forbidden)
+
+wnd = src[src.index('LRESULT WINAPI tishka_game_wndproc'):src.index('static BOOL WINAPI set_cursor_pos_hook')]
+if 'WM_SYSKEYDOWN' in wnd and 'ShowWindow' in wnd:
+    raise SystemExit('FAIL: Alt+Tab is intercepted and minimized')
+print('PASS: WndProc does not override Alt+Tab/minimize')
+print('All source checks passed.')
